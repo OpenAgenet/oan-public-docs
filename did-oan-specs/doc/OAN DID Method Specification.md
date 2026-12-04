@@ -15,6 +15,13 @@ and the [DID Resolution specification](https://w3c-ccg.github.io/did-resolution/
 The latest version of this document is available from the
 [OAN public documents repository](https://github.com/OpenAgenet/oan-public-docs/tree/main/did-oan-specs).
 
+This revision defines Ed25519, SM2/SM3, and ML-DSA-44 as three independent
+cryptographic configurations for `did:oan`. It preserves the conformance of
+previously valid Ed25519 DID Documents and does not require existing DID
+subjects to re-register or change their identifiers.
+Previously issued SM2/SM3 documents that match the frozen OAN configuration in
+Sections 10 and 11 likewise remain valid without re-registration or rewriting.
+
 ## Intellectual Property and License Notice
 
 This specification is made publicly available by the OpenAgenet contributors.
@@ -82,9 +89,10 @@ The `did:oan` method is designed to satisfy the following goals:
 7. Support optional large-model fingerprint bindings for AI-related subjects.
 8. Support OAN-specific lifecycle and authorization references while remaining
    compatible with DID Core processing.
-9. Allow deployments to define additional cryptographic profiles without
-   changing the `did:oan` identifier syntax or the baseline proof profile in
-   this specification.
+9. Support Ed25519, SM2/SM3, and ML-DSA-44 as independent cryptographic
+   configurations without changing the `did:oan` identifier syntax. Each proof
+   uses exactly one configuration; this method does not define a hybrid or
+   composite signature mode.
 
 ## 3. Why a New DID Method Is Necessary
 
@@ -153,45 +161,50 @@ metadata semantics, lifecycle rules, and error behavior defined here. OAN
 application components MAY impose additional authorization or policy checks,
 but such checks do not make a syntactically invalid DID valid.
 
+A conforming resolver and verifier MUST recognize all three cryptographic
+configurations defined in Sections 10 and 11. A DID controller is not required
+to use all three configurations and MAY select any one of them for a given
+proof. An application MAY require a particular supported configuration for a
+specific transaction, but failure to satisfy that application policy MUST NOT
+change the DID's registration, lifecycle, or resolution status.
+
 ## 5. Representations
 
 The primary DID Document representation defined by this specification is
 JSON-LD.
 
-When a `did:oan` DID Document is represented as JSON-LD:
-
-- it MUST include `@context`;
-- it MUST include `id`;
-- and the `@context` value MUST be exactly the following ordered array:
-
-  ```json
-  [
-    "https://www.w3.org/ns/did/v1",
-    "https://openagenet.xyz/did-oan-specs/v1",
-    "https://w3id.org/security/suites/ed25519-2020/v1"
-  ]
-  ```
-
-The three entries MUST appear exactly once and in the order shown. A conforming
-`did:oan` JSON-LD DID Document MUST NOT add, remove, or reorder context entries.
-This fixed context set is a method requirement, not a requirement for every
-other representation supported by an implementation.
-
-The OAN-specific properties defined by this specification use the second
-context entry, and the baseline proof uses the third context entry. The
-complete required context set is:
+When a `did:oan` DID Document is represented as JSON-LD, it MUST include
+`@context` and `id`. The first two context entries MUST occur exactly once and
+in this order:
 
 ```json
 [
   "https://www.w3.org/ns/did/v1",
-  "https://openagenet.xyz/did-oan-specs/v1",
-  "https://w3id.org/security/suites/ed25519-2020/v1"
+  "https://openagenet.xyz/did-oan-specs/v1"
 ]
 ```
 
-The OAN method context is `https://openagenet.xyz/did-oan-specs/v1`.
-The Ed25519 security-suite context is part of the required `did:oan` JSON-LD
-context set and MUST be present in conforming `did:oan` DID Documents.
+The document MUST additionally include the context entries required by every
+verification method or proof that it actually contains. Only the following
+ordered additions are defined by this specification:
+
+| Configuration used by the document | Additional context entries, in order |
+| --- | --- |
+| Ed25519 | `https://w3id.org/security/suites/ed25519-2020/v1` |
+| SM2/SM3 | none; its method-specific terms are defined by the OAN context |
+| ML-DSA-44 | `https://w3id.org/security/data-integrity/v2`, then `https://w3id.org/security/multikey/v1` |
+
+When more than one configuration occurs in one document, the additions MUST
+follow the table order: Ed25519 first, followed by the ML-DSA-44 entries. Each
+entry MUST occur at most once. A document MUST NOT include a cryptographic
+context solely to imply support for a configuration that it does not use, and
+MUST NOT contain other context entries unless a later version of this method
+specification explicitly defines them.
+
+The previously specified three-entry Ed25519 context array remains conforming
+without modification. The OAN method context is
+`https://openagenet.xyz/did-oan-specs/v1`; it defines the OAN-specific
+properties and the SM2/SM3 method-specific terms used by this specification.
 Within the OAN method context, `externalIdentifiers` is defined as an array of
 objects whose nested `id` property is an `xsd:string`. This local definition
 applies only inside an external-identifier object; it does not override the
@@ -499,8 +512,9 @@ relationships expose the public key used for controller authorization. The
 controlled document's own DID proof and the external controller's authorization
 proof are separate proofs:
 
-1. the DID Document proof MUST be signed with the subject DID's
-   `DID#key-1` verification method; and
+1. the DID Document proof MUST be signed with a verification method controlled
+   by the subject DID, referenced by that proof, and authorized for
+   `assertionMethod`; and
 2. a controller authorization proof, when required by an application or
    issuance workflow, MUST be signed with the external controller DID's
    verification method and MUST bind the controller, subject DID, signed
@@ -628,8 +642,8 @@ bound to the DID subject.
 ```
 
 The top-level `proof` MUST use the proof structure in Section 11 and cover the
-complete DID Document according to the Ed25519Signature2020 Data Integrity
-processing rules. Implementations MUST regenerate the proof whenever any signed
+complete DID Document according to the selected Ed25519, SM2/SM3, or ML-DSA-44
+configuration. Implementations MUST regenerate the proof whenever any signed
 field changes. Any additional operation-authorization evidence is outside the
 DID method and MUST NOT be confused with the DID Document proof.
 
@@ -970,25 +984,49 @@ delegation, package, or fingerprint semantics.
 The DID Document SHOULD use DID Core `verificationMethod` rather than the legacy
 `publicKey` property.
 
-The baseline verification method type defined by this specification is:
-
-- `Ed25519VerificationKey2020`
-
 At least one verification method MUST be referenced from `authentication` and
 at least one verification method MUST be referenced from `assertionMethod`,
 unless the DID is permanently deactivated. For an active published document,
-the `DID#key-1` method used by the document proof MUST be referenced by both.
+the verification method used by the document proof MUST be referenced by
+`assertionMethod`. It SHOULD also be referenced by `authentication` when the
+same key is intended for authentication. Existing documents whose
+`DID#key-1` method occurs in both relationships remain conforming.
 
-Ed25519 verification material MUST be sufficient for a verifier to reconstruct
-the public key. A JWK representation MUST use `kty: "OKP"` and
-`crv: "Ed25519"`. The `alg` member, when present, MUST be `"EdDSA"`;
-`"Ed25519"` is not a valid JOSE algorithm value for this method.
+This specification defines the following independent verification-method
+configurations:
 
-The method does not add `cryptoSuite` or `hashAlgorithm` members to verification
-methods or proofs. The proof type and its suite define the signature processing.
-A deployment MAY define an additional cryptographic profile in a separate
-specification, but such a profile MUST NOT change the identifier grammar or be
-presented as the baseline Ed25519 proof.
+| Configuration | Verification method `type` | Required public-key representation |
+| --- | --- | --- |
+| Ed25519 | `Ed25519VerificationKey2020` | `publicKeyMultibase`, or a JWK with `kty: "OKP"` and `crv: "Ed25519"` |
+| SM2/SM3 | `SM2VerificationKey2020` | a JWK with `kty: "EC"`, `crv: "SM2"`, and 32-byte base64url `x` and `y`; or the OAN SM2 multibase representation described below |
+| ML-DSA-44 | `Multikey` | `publicKeyMultibase` containing the ML-DSA-44 public-key multicodec followed by the raw public key |
+
+An Ed25519 JWK `alg` member, when present, MUST be `"EdDSA"`;
+`"Ed25519"` is not a valid JOSE algorithm value. The established Ed25519
+multibase form and `#key-1` fragment remain valid; new documents MAY use a
+descriptive, document-unique fragment such as `#key-ed25519`.
+
+For the OAN SM2/SM3 configuration, the multibase form MUST be `z` followed by
+the base58-btc encoding of the 65-byte uncompressed SEC1 point
+`0x04 || X || Y`. This legacy OAN representation does not contain a multicodec
+prefix. The SM2 distinguished identifier MUST be `1234567812345678`. The
+`SM2VerificationKey2020` type and the associated proof rules are an OAN-defined
+national-cryptography configuration; they MUST NOT be represented as a W3C
+Recommendation or an externally standardized W3C cryptosuite.
+
+For ML-DSA-44, `publicKeyMultibase` MUST use the base64url Multibase `u`
+prefix. Its decoded payload MUST begin with the unsigned-varint encoding of
+the `mldsa-44-pub` multicodec (`0x1210`, encoded as bytes `0x90 0x24`) and MUST
+be followed by the 1312-byte raw ML-DSA-44 public key. A conforming value is
+therefore 1753 characters including the `u` prefix. Private-key multicodecs
+MUST NOT appear in a DID Document.
+
+A `verificationMethod` entry represents exactly one algorithm. A DID Document
+MAY contain entries for multiple configurations, but a verifier MUST select
+the entry referenced by the proof and MUST NOT combine keys into an implicit
+hybrid signature. The `id` of every verification method MUST be unique within
+the document and its `controller` MUST be authorized by the document's control
+model.
 
 
 ### 10.17 Services
@@ -1029,7 +1067,7 @@ invocation service, it SHOULD include:
 | `serverType` | string or integer | Optional deployment/server type indicator. |
 | `port` | integer | Optional port value. |
 
-## 11. DID Document Metadata and DID Resolution Metadata
+## 11. DID Document Proof and Metadata
 
 In DID Core, some information belongs in DID document metadata or DID resolution
 metadata rather than in the DID Document body itself.
@@ -1044,11 +1082,10 @@ Accordingly, for `did:oan`:
 
 `created` and `updated` SHOULD normally be expressed as DID document metadata.
 For `did:oan`, a published DID Document MUST include a top-level `proof`
-object. The proof covers the complete DID Document according to the
-Ed25519Signature2020 Data Integrity processing rules. A change to any signed
-field requires regenerating the proof. Any additional operation-authorization
-evidence is outside the DID method and MUST NOT be confused with the DID
-Document proof.
+object. The proof covers the complete DID Document according to exactly one of
+the cryptographic configurations below. A change to any signed field requires
+regenerating the proof. Any additional operation-authorization evidence is
+outside the DID method and MUST NOT be confused with the DID Document proof.
 
 The top-level proof MUST contain the following non-empty properties:
 
@@ -1058,27 +1095,40 @@ The top-level proof MUST contain the following non-empty properties:
 | `created` | RFC 3339 proof creation time. |
 | `proofPurpose` | Proof purpose; the normal DID Document proof uses `assertionMethod`. |
 | `verificationMethod` | DID URL of the signing verification method. |
-| `proofValue` | Multibase-encoded Ed25519 Data Integrity proof value. |
+| `proofValue` | Multibase-encoded proof value in the form required by the selected configuration. |
 
-The proof `type` MUST be `Ed25519Signature2020`. The `verificationMethod` MUST
-refer to the current DID Document's `DID#key-1` verification method, and that
-method MUST be present in the `assertionMethod` relationship. The proof MUST
-omit `creator`, `cryptoSuite`, and `hashAlgorithm`.
+The `verificationMethod` MUST refer to a method in the current DID Document and
+that method MUST be present in the `assertionMethod` relationship. The proof
+type, cryptosuite field, verification-method type, public-key representation,
+and `proofValue` encoding MUST form one of these exact combinations:
 
-The proof is created by applying the Ed25519Signature2020 Data Integrity
-processing rules to the DID Document. The suite determines the proof options,
-canonicalization, signature input, and verification procedure; implementations
-MUST NOT substitute an OAN-specific canonical JSON or signature procedure.
-`proofValue` MUST use the Multibase encoding required by that suite (normally a
-`z`-prefixed base58-btc value). A verifier MUST validate the proof options,
-verification method, public key, and signature before accepting the document.
-Resource hashes such as `packageHash` and `metadataHash` are independent
-content digests and MUST NOT be interpreted as proof-suite declarations.
+| Configuration | Proof fields | `proofValue` and processing |
+| --- | --- | --- |
+| Ed25519 | `type: "Ed25519Signature2020"`; omit `cryptosuite`, `creator`, and `hashAlgorithm` | Use the Ed25519Signature2020 Data Integrity rules and the suite-defined multibase form, normally `z`-prefixed base58-btc. |
+| SM2/SM3 | `type: "SM2Signature2020"`; omit `cryptosuite`, `creator`, and `hashAlgorithm` | Remove the top-level `proof`, serialize the remaining JSON with object keys in lexicographic order and without insignificant whitespace, and sign its UTF-8 bytes using SM2 with SM3 and the distinguished identifier below. The signature is the fixed-width 64-byte `r || s` form encoded as `z`-prefixed base58-btc, not ASN.1 DER. |
+| ML-DSA-44 | `type: "DataIntegrityProof"`; `cryptosuite: "mldsa44-jcs-2024"`; omit `creator` and `hashAlgorithm` | Use the W3C Credentials Community Group `mldsa44-jcs-2024` processing rules. `proofValue` is the 2420-byte ML-DSA-44 signature encoded as unpadded base64url Multibase with prefix `u`, producing 3228 characters including the prefix. |
 
-The `authentication` and `assertionMethod` relationships are both required by
-the OAN baseline. The `DID#key-1` verification method used by the DID Document
-proof MUST occur in both relationships. A separate external controller
-authorization proof does not change which method signs the DID Document proof.
+For ML-DSA-44, proof generation MUST remove `proofValue` from the proof
+configuration, canonicalize the proof configuration and the document without
+the target proof independently using RFC 8785 JCS, hash each canonical form
+with SHA-256, concatenate the proof-configuration digest before the document
+digest, and sign the resulting 64 bytes using FIPS 204 ML-DSA-44. Verification
+MUST reproduce the same procedure. Merely signing an implementation-defined
+byte string with ML-DSA-44 MUST NOT be labeled `mldsa44-jcs-2024`.
+
+The SM2/SM3 form is explicitly an OAN method configuration. Its distinguished
+identifier is the UTF-8 string `1234567812345678`. Implementations MUST reject
+non-canonical JSON input, a signature of any length other than 64 bytes, DER
+encoding, a method-type mismatch, or an implicit change of distinguished
+identifier. They MUST NOT infer W3C standardization from its type name.
+
+Each DID Document proof uses one and only one configuration. This specification
+does not define a hybrid signature, composite signature, or a multiple-proof
+threshold policy. Resource hashes such as `packageHash` and `metadataHash` are
+independent content digests and MUST NOT be interpreted as proof-suite
+declarations. A verifier MUST validate proof options, the referenced
+verification method, authorization relationship, public-key encoding,
+canonicalization, and signature before accepting the document.
 
 ## 12. State and Control Model
 
@@ -1175,6 +1225,10 @@ At creation time:
 - semantic discovery information SHOULD be present for discoverable resources;
 - and required signatures or controller authorizations MUST validate.
 
+The initial document MAY use any one of the three configurations defined in
+Sections 10 and 11. Supporting a configuration does not require a document to
+publish verification methods for the other configurations.
+
 If recovery authority is defined at creation time, it SHOULD be distinguishable
 from normal authentication authority.
 
@@ -1234,6 +1288,23 @@ authority recognized by the deployment. Updates that change controller material,
 service endpoints, package hashes, authorization references, or recovery
 authority SHOULD be protected by stronger authorization policy than updates to
 non-security-critical descriptive metadata.
+
+Adding an ML-DSA-44 or other supported verification method to an existing DID
+MUST be performed as an authorized update of the same DID and registration
+record. It MUST NOT require resource re-registration, DID reassignment,
+discovery-index deletion, or automatic replacement of otherwise valid VCs.
+The update MUST preserve continuity by validating the pre-update controller or
+recovery authorization under the previously valid document.
+
+Adding a new verification method and retiring an old method are separate
+operations. A method that is still needed to verify an unexpired VC, a retained
+historical proof, or another active authorization SHOULD remain in the DID
+Document. It MAY be removed through a later authorized rotation only when the
+deployment can reliably resolve the historical DID Document versions required
+for verification. An application that requires ML-DSA-44 MAY reject a
+particular operation when the subject does not provide it, but MUST NOT treat
+that policy result as DID deactivation, credential revocation, or loss of the
+subject's OAN registration.
 
 ### 13.4 Recovery
 
@@ -1346,6 +1417,8 @@ For `did:oan`, DID document metadata MAY include:
 | `resolvedAddresses` | array | Resolved address bindings, if exposed by the resolver. |
 | `authorizationState` | string | Current OAN authorization state if known to the resolver. |
 | `packageState` | string | Current package or publication state if known. |
+| `proofConfiguration` | string | Actual cryptographic configuration of the returned document proof, when exposed, such as `Ed25519`, `SM2/SM3`, or `ML-DSA-44`. |
+| `proofVerificationMethod` | string | Verification-method DID URL referenced by the returned document proof, when exposed. |
 
 The standard DID document metadata properties MUST use the meanings and time
 formats defined by DID Core. Method-specific metadata such as
@@ -1374,6 +1447,15 @@ evidence, package hash, signature, or other evidence used to determine the
 current DID Document and DID document metadata. Relying parties SHOULD NOT
 assume that an unauthenticated resolver response is authoritative merely
 because it is syntactically valid.
+
+A resolver MUST preserve the verification methods, proof fields, context
+entries, and encodings present in the authoritative DID Document. It MUST NOT
+silently translate an Ed25519 or SM2/SM3 document into ML-DSA-44, or vice versa.
+A resolver that understands this specification but has a local policy that
+does not enable one of the three known configurations MUST NOT report the DID
+as `notFound`; it SHOULD return an applicable processing or verification error
+while preserving the distinction between an existing DID and an unsupported
+local cryptographic capability.
 
 If resolution fails, the resolver MUST return DID Resolution Metadata containing
 an `error` value and MUST NOT return a document that could be mistaken for a
@@ -1673,6 +1755,86 @@ shape as a DID Document.
 }
 ```
 
+### 16.5 SM2/SM3 Verification Example
+
+The following non-normative fragment shows the OAN-defined SM2/SM3
+configuration. The abbreviated values are placeholders rather than executable
+test vectors.
+
+```json
+{
+  "@context": [
+    "https://www.w3.org/ns/did/v1",
+    "https://openagenet.xyz/did-oan-specs/v1"
+  ],
+  "id": "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456",
+  "controller": "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456",
+  "verificationMethod": [{
+    "id": "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456#key-sm2",
+    "type": "SM2VerificationKey2020",
+    "controller": "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456",
+    "publicKeyJwk": {
+      "kty": "EC",
+      "crv": "SM2",
+      "x": "base64url-encoded-32-byte-x-coordinate",
+      "y": "base64url-encoded-32-byte-y-coordinate"
+    }
+  }],
+  "authentication": [
+    "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456#key-sm2"
+  ],
+  "assertionMethod": [
+    "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456#key-sm2"
+  ],
+  "proof": {
+    "type": "SM2Signature2020",
+    "created": "2026-12-04T00:00:00Z",
+    "proofPurpose": "assertionMethod",
+    "verificationMethod": "did:oan:2Xr85:Yabcdefghijkmnopqrstuvwxyz123456#key-sm2",
+    "proofValue": "zSM2SignaturePlaceholder"
+  }
+}
+```
+
+### 16.6 ML-DSA-44 Verification Example
+
+The following non-normative fragment shows the standard
+`mldsa44-jcs-2024` configuration. The abbreviated multibase values are
+placeholders rather than executable test vectors.
+
+```json
+{
+  "@context": [
+    "https://www.w3.org/ns/did/v1",
+    "https://openagenet.xyz/did-oan-specs/v1",
+    "https://w3id.org/security/data-integrity/v2",
+    "https://w3id.org/security/multikey/v1"
+  ],
+  "id": "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456",
+  "controller": "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456",
+  "verificationMethod": [{
+    "id": "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456#key-mldsa44",
+    "type": "Multikey",
+    "controller": "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456",
+    "publicKeyMultibase": "u...1753-characters-including-prefix..."
+  }],
+  "authentication": [
+    "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456#key-mldsa44"
+  ],
+  "assertionMethod": [
+    "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456#key-mldsa44"
+  ],
+  "proof": {
+    "type": "DataIntegrityProof",
+    "cryptosuite": "mldsa44-jcs-2024",
+    "created": "2026-12-04T00:00:00Z",
+    "proofPurpose": "assertionMethod",
+    "verificationMethod": "did:oan:2Xr85:Zabcdefghijkmnopqrstuvwxyz123456#key-mldsa44",
+    "proofValue": "u...3228-characters-including-prefix..."
+  }
+}
+```
+
 ## 17. DID Method Compliance Notes
 
 This specification is aligned with DID Core and keeps `did:oan` focused on
@@ -1689,6 +1851,12 @@ In particular:
   controller, authentication, assertion, or service semantics;
 - resource descriptions are used for discovery and interoperability, not as
   executable policy;
+- Ed25519, OAN SM2/SM3, and ML-DSA-44 verification material is distinguished
+  by explicit method and proof types rather than key length or local policy;
+- a proof is bound to one configuration and no hybrid-signature semantics are
+  implied by publishing multiple verification methods;
+- DID updates can add cryptographic capabilities without re-registering the
+  subject or invalidating otherwise valid historical material;
 - and fields are classified as required, optional, metadata-level, or
   deployment-specific according to DID Core processing expectations.
 
@@ -1786,6 +1954,45 @@ the relying party has explicitly adopted the relevant OAN profile. In
 particular, descriptive capability metadata MUST NOT be treated as proof that a
 resource is safe, authorized, or semantically correct.
 
+### 18.11 Cryptographic Downgrade and Algorithm Confusion
+
+Implementations MUST bind the proof type, `cryptosuite` value when required,
+verification-method type, public-key encoding, proof encoding, and signature
+procedure before cryptographic verification. They MUST reject cross-suite
+substitution, including an ML-DSA signature labeled as an Ed25519 or SM2 proof,
+an elliptic-curve key labeled as `Multikey` for ML-DSA-44, or a failed selected
+configuration silently retried as another algorithm.
+
+Applications MAY express an algorithm policy for a particular operation. Such
+a policy SHOULD be negotiated or configured explicitly and MUST NOT be inferred
+from the order of verification methods in the DID Document. Publishing an
+ML-DSA-44 method does not make earlier Ed25519 or SM2/SM3 methods invalid.
+
+### 18.12 ML-DSA-44 Scope and Resource Limits
+
+ML-DSA-44 provides a post-quantum signature option for the application-layer
+objects protected by its proof. It does not make transport security, symmetric
+encryption, Sui accounts, resolver infrastructure, stored secrets, or the OAN
+system as a whole quantum-resistant. Deployments requiring broader
+post-quantum protection MUST assess those layers independently.
+
+ML-DSA-44 public keys and signatures are substantially larger than Ed25519 and
+SM2 material. Parsers and resolvers MUST enforce the exact lengths in Sections
+10 and 11 before allocating or verifying attacker-controlled values, MUST
+apply document-size and nesting limits, and SHOULD apply request-rate and CPU
+budgets. A size failure MUST be reported as invalid input or a resource-limit
+error and MUST NOT trigger fallback to another configuration.
+
+ML-DSA-44 implementations MUST conform to
+[FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), use a
+cryptographically secure random source as required by the implementation, and
+follow the
+[W3C Credentials Community Group Quantum-Safe Cryptosuites report](https://www.w3.org/community/reports/credentials/CG-FINAL-di-quantum-safe-20260422/)
+for `mldsa44-jcs-2024`. JSON canonicalization MUST follow
+[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785). The community report is not
+a W3C Recommendation; implementers SHOULD track its maturity and test against
+published interoperability vectors.
+
 ## 19. Privacy Considerations
 
 ### 19.1 Data Minimization
@@ -1828,8 +2035,8 @@ Tools, APIs, or Agent Services are involved.
 If `did:oan` is submitted to the W3C DID Method Registry, the registration
 SHOULD emphasize that the method is intended for unified identification,
 semantic description, service binding, delegated control, recovery-aware
-operations, Ed25519 verification, and authenticated use of Agent ecosystem
-resources.
+operations, independently selectable Ed25519, OAN SM2/SM3, and ML-DSA-44
+verification, and authenticated use of Agent ecosystem resources.
 
 ## 21. Conclusion
 
@@ -1842,7 +2049,8 @@ resources.
 - controller, delegation, recovery, and VC-backed trust semantics;
 - package-integrity and lifecycle references;
 - optional model-fingerprint bindings;
-- and Ed25519 Data Integrity proofs.
+- and independently selectable Ed25519, OAN SM2/SM3, and ML-DSA-44 proofs,
+  without requiring existing subjects to re-register or change their DIDs.
 
 These properties make the method suitable for an identity system in which many
 forms of Agent ecosystem products must remain identifiable, controllable,
